@@ -266,10 +266,6 @@
     </PackageReference>
   </ItemGroup>
 
-  <ItemGroup>
-    <None Include="..\CHANGELOG.md" Link="CHANGELOG.md" CopyToOutputDirectory="PreserveNewest" />
-  </ItemGroup>
-
   <Target Name="BuildRef" AfterTargets="Build">
     <!-- Build ref.dat -->
     <ZipDirectory SourceDirectory="$(ProjectDir)ref" DestinationFile="$(OutDir)/ref.dat" Overwrite="true" />

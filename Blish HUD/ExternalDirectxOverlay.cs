@@ -273,9 +273,12 @@ namespace Blish_HUD {
 
         const int GWL_WNDPROC = -4;
         const int WM_SHOWWINDOW = 0x0018;
+        const int WM_MOUSEACTIVATE = 0x0021;
         const int WM_WINDOWPOSCHANGING = 0x0046;
+        const uint SWP_NOACTIVATE = 0x0010;
         const uint SWP_HIDEWINDOW = 0x0080;
         const uint SWP_SHOWWINDOW = 0x0040;
+        const int MA_NOACTIVATE = 3;
 
         delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
@@ -295,13 +298,16 @@ namespace Blish_HUD {
         }
 
 
-        //Prevents the window from ever showing up, even if Blish tries to show it.
+        //Prevents the window from ever showing up or stealing focus, even if Blish tries to show/position it.
         static IntPtr HookWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam) {
             if (msg == WM_SHOWWINDOW) {
                 return IntPtr.Zero;
+            } else if (msg == WM_MOUSEACTIVATE) {
+                return (IntPtr)MA_NOACTIVATE;
             } else if (msg == WM_WINDOWPOSCHANGING) {
                 unsafe {
                     WINDOWPOS* pos = (WINDOWPOS*)lParam;
+                    pos->flags |= SWP_NOACTIVATE;
                     if ((pos->flags & SWP_SHOWWINDOW) != 0) {
                         pos->flags &= ~SWP_SHOWWINDOW;
                         pos->flags |= SWP_HIDEWINDOW;

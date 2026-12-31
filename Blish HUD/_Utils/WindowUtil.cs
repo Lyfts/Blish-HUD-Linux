@@ -19,6 +19,7 @@ namespace Blish_HUD {
         private const uint WS_EX_CONTROLPARENT = 0x00010000;
         private const uint WS_EX_APPWINDOW     = 0x00040000;
         private const uint WS_EX_LAYERED       = 0x00080000;
+        private const uint WS_EX_NOACTIVATE    = 0x08000000;
 
         private const int GWL_STYLE   = -16;
         private const int GWL_EXSTYLE = -20;
@@ -34,6 +35,7 @@ namespace Blish_HUD {
 
         private const uint SWP_NOSIZE         = 0x0001;
         private const uint SWP_NOMOVE         = 0x0002;
+        private const uint SWP_NOACTIVATE     = 0x0010;
 
         private const int MINIMIZED_POS = -32000;
 
@@ -119,7 +121,7 @@ namespace Blish_HUD {
         private static int SetWindowLong(IntPtr hWnd, int nIndex, uint dwNewLong) => IntPtr.Size != 8 ? SetWindowLong32(hWnd, nIndex, dwNewLong) : (int) SetWindowLongPtr64(hWnd, nIndex, new UIntPtr(dwNewLong));
 
         private static void SetWindowParam(IntPtr winHandle, bool showInTaskbar = false) {
-            uint windowParam = WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_CONTROLPARENT | WS_EX_LAYERED;
+            uint windowParam = WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_CONTROLPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE;
 
             if (showInTaskbar) {
                 ShowWindow(winHandle, SW_HIDE);
@@ -203,7 +205,7 @@ namespace Blish_HUD {
 
                     var nextHandle = GetWindow(gw2WindowHandle, GW.HWNDPREV);
                     if (nextHandle != IntPtr.Zero && nextHandle != winHandle) {
-                        SetWindowPos(winHandle, nextHandle, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                        SetWindowPos(winHandle, nextHandle, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     }
                 }
                 return (OverlayUpdateResponse.WithoutFocus, screenPoint.X == MINIMIZED_POS, 0);
@@ -226,7 +228,7 @@ namespace Blish_HUD {
                     pos.Height
                 );
 
-                SetWindowPos(winHandle, HWND_TOPMOST, clientRect.Left + screenPoint.X, clientRect.Top + screenPoint.Y, clientRect.Right - clientRect.Left, clientRect.Bottom - clientRect.Top, 0);
+                SetWindowPos(winHandle, HWND_TOPMOST, clientRect.Left + screenPoint.X, clientRect.Top + screenPoint.Y, clientRect.Right - clientRect.Left, clientRect.Bottom - clientRect.Top, SWP_NOACTIVATE);
 
                 var marg = new Margins {
                     cxLeftWidth    = 0,

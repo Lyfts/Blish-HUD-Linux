@@ -2,6 +2,9 @@
 
 ## v1.3.2-linux.6
 
+### Fixed
+- Prevented Blish HUD's hidden overlay window from stealing focus after alt-tabbing back to Guild Wars 2 (fixes needing to double-click the game window to regain control).
+
 ### Changed
 - Replaced in-game changelog rendering in Settings → About with a **View Changelog** button linking to `CHANGELOG.md` on GitHub.
 

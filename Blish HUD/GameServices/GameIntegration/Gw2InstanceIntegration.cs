@@ -279,8 +279,6 @@ namespace Blish_HUD.GameIntegration {
                 try {
                     this.Gw2Process.EnableRaisingEvents =  true;
                     this.Gw2Process.Exited              += OnGw2Exit;
-
-                    BlishHud.Instance.Form.Invoke((MethodInvoker)(() => { BlishHud.Instance.Form.Visible = true; }));
                 } catch (Win32Exception ex) /* [BLISHHUD-W] */ {
                     // Observed as "Access is denied"
                     Logger.Warn(ex, "A Win32Exception was encountered while trying to monitor the Gw2 process. It might be running with different permissions.");
@@ -394,8 +392,8 @@ namespace Blish_HUD.GameIntegration {
                         break;
                 }
 
-                if (BlishHud.Instance.Form.Visible != !updateResult.Minimized) {
-                    BlishHud.Instance.Form.Visible = !updateResult.Minimized;
+                if (BlishHud.Instance.Form.Visible) {
+                    BlishHud.Instance.Form.Visible = false;
                 }
             } else {
                 TryAttachToGw2();

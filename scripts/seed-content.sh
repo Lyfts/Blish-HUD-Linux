@@ -15,7 +15,13 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TARGET_DIR="$REPO_ROOT/Blish HUD/Content/bin/Windows/Content"
 
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+cleanup() {
+  if [[ -d "$TMP_DIR" ]]; then
+    chmod -R u+rwX "$TMP_DIR" 2>/dev/null || true
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT
 
 copy_content_dir() {
   local src="$1"
@@ -33,7 +39,14 @@ extract_from_zip() {
     echo "Error: 'unzip' is required but not installed." >&2
     exit 1
   fi
-  unzip -q "$zip_path" -d "$TMP_DIR/extracted"
+  local rc=0
+  unzip -q "$zip_path" -d "$TMP_DIR/extracted" || rc=$?
+  # unzip returns 1 on non-fatal warnings (e.g. backslash separators in Windows-built zips)
+  if [[ "$rc" -gt 1 ]]; then
+    exit "$rc"
+  fi
+  # Windows-built zips can omit Unix execute bits on directories
+  chmod -R u+rwX "$TMP_DIR/extracted"
   if [[ -d "$TMP_DIR/extracted/blish_hud/Content" ]]; then
     copy_content_dir "$TMP_DIR/extracted/blish_hud/Content"
   elif [[ -d "$TMP_DIR/extracted/Content" ]]; then

@@ -433,3 +433,7 @@ fabric.properties
 
 # MacOS Files
 .DS_Store
+
+# Nexus addon Rust build & packaging output
+nexus-addon/target/
+dist/

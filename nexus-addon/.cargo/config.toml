@@ -1,0 +1,5 @@
+[build]
+target = "x86_64-pc-windows-msvc"
+
+[env]
+CXXSTDLIB_STATIC_x86_64_pc_windows_gnu = "1"

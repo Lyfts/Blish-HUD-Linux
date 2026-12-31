@@ -1,0 +1,27 @@
+[package]
+name = "blish-hud-nexus"
+version = "0.1.0"
+edition = "2024"
+authors = ["Blish HUD Contributors"]
+description = "Integrated Blish HUD launcher and DX11 overlay renderer for Raidcore Nexus"
+license = "MIT"
+
+[lib]
+name = "blish_hud_nexus"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+external-dx11-overlay = { path = "vendor/external-dx11-overlay", features = ["for_nexus"] }
+log = "0.4"
+nexus = { git = "https://github.com/zerthox/nexus-rs", rev = "e803c9c10d65b8c6d8e4d3be3e1115e818027233", features = ["log", "log_filter"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+windows = { version = "0.56", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+
+[profile.release]
+opt-level = 'z'
+lto = true
+codegen-units = 1
+panic = 'abort'
+strip = true

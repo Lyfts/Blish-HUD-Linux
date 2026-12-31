@@ -1,26 +1,112 @@
 name: Build Linux fork
 
 on:
-  push:
-    branches: [dev, linux-1.3.2]
   workflow_dispatch:
+    inputs:
+      upstream_version:
+        description: "Upstream Blish HUD version (e.g. 1.3.2)"
+        required: true
+        default: "1.3.2"
+        type: string
+      fork_release:
+        description: "Fork release number (e.g. 1)"
+        required: true
+        default: "1"
+        type: string
 
 jobs:
   build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve version
+        id: version
+        shell: powershell
+        env:
+          INPUT_UPSTREAM_VERSION: ${{ inputs.upstream_version }}
+          INPUT_FORK_RELEASE: ${{ inputs.fork_release }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $upstream = if ([string]::IsNullOrWhiteSpace($env:INPUT_UPSTREAM_VERSION)) { "1.3.2" } else { $env:INPUT_UPSTREAM_VERSION.Trim() }
+          $fork = if ([string]::IsNullOrWhiteSpace($env:INPUT_FORK_RELEASE)) { "1" } else { $env:INPUT_FORK_RELEASE.Trim() }
+
+          if ($upstream -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid upstream_version '$upstream'. Expected MAJOR.MINOR.PATCH (e.g. 1.3.2)."
+          }
+          if ($fork -notmatch '^\d+$') {
+            throw "Invalid fork_release '$fork'. Expected a non-negative integer (e.g. 1)."
+          }
+
+          $assemblyVersion = "$upstream.$fork"
+          $informationalVersion = "$upstream-linux.$fork"
+          $cargoVersion = "$upstream+$fork"
+          $packageName = "Blish-HUD-Nexus-$informationalVersion"
+
+          "upstream=$upstream" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "fork=$fork" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "assembly_version=$assemblyVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "informational_version=$informationalVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "cargo_version=$cargoVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "package_name=$packageName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          Write-Host "Upstream version: $upstream"
+          Write-Host "Fork release:     $fork"
+          Write-Host "Blish HUD:        $informationalVersion ($assemblyVersion)"
+          Write-Host "Nexus DLL:        $cargoVersion"
+          Write-Host "Package name:     $packageName"
       - uses: microsoft/setup-msbuild@v2
       - name: Install .NET Core 3.1 runtime for MonoGame
         shell: powershell
         run: choco install dotnetcore-3.1-runtime --yes --no-progress
-      - name: Restore dependencies
+      - name: Restore Blish HUD dependencies
         run: msbuild "Blish HUD/Blish HUD.csproj" -t:Restore -p:Configuration=Release -p:Platform=x64
-      - name: Build
-        run: msbuild "Blish HUD/Blish HUD.csproj" -p:Configuration=Release -p:Platform=x64
-      - name: Upload build
+      - name: Build Blish HUD
+        run: >
+          msbuild "Blish HUD/Blish HUD.csproj"
+          -p:Configuration=Release
+          -p:Platform=x64
+          -p:AssemblyVersion=${{ steps.version.outputs.assembly_version }}
+          -p:FileVersion=${{ steps.version.outputs.assembly_version }}
+          -p:InformationalVersion=${{ steps.version.outputs.informational_version }}
+      - name: Setup Rust nightly toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1.14.1
+        with:
+          toolchain: nightly
+          target: x86_64-pc-windows-msvc
+      - name: Set Nexus addon version
+        shell: powershell
+        env:
+          CARGO_VERSION: ${{ steps.version.outputs.cargo_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cargoToml = "nexus-addon/Cargo.toml"
+          $content = Get-Content -Raw $cargoToml
+          $updated = [regex]::Replace($content, '(?m)^version\s*=\s*"[^"]*"', "version = `"$($env:CARGO_VERSION)`"", 1)
+          Set-Content -Path $cargoToml -Value $updated -NoNewline
+      - name: Build Nexus addon DLL
+        env:
+          RUSTFLAGS: -Awarnings
+        run: cargo build --release --target x86_64-pc-windows-msvc --manifest-path nexus-addon/Cargo.toml
+      - name: Stage and package Nexus zip
+        shell: powershell
+        env:
+          PACKAGE_NAME: ${{ steps.version.outputs.package_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stagingDir = "dist/staging"
+          if (Test-Path $stagingDir) { Remove-Item -Recurse -Force $stagingDir }
+          New-Item -ItemType Directory -Force -Path "$stagingDir/blish_hud" | Out-Null
+
+          Copy-Item "nexus-addon/target/x86_64-pc-windows-msvc/release/blish_hud_nexus.dll" "$stagingDir/blish_hud_nexus.dll"
+          Copy-Item -Recurse -Force "Blish HUD/bin/x64/Release/net472/*" "$stagingDir/blish_hud/"
+          Remove-Item -Force -ErrorAction SilentlyContinue "$stagingDir/blish_hud/Blish HUD.xml"
+
+          $zipPath = "dist/$($env:PACKAGE_NAME).zip"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path "$stagingDir/*" -DestinationPath $zipPath -Force
+      - name: Upload Nexus package
         uses: actions/upload-artifact@v4
         with:
-          name: Blish-HUD-1.3.2-linux
-          path: Blish HUD/bin/x64/Release/net472/
+          name: ${{ steps.version.outputs.package_name }}
+          path: dist/${{ steps.version.outputs.package_name }}.zip
           if-no-files-found: error

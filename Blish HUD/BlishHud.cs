@@ -1,4 +1,4 @@
-﻿using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using System;
 using System.Drawing;
@@ -109,7 +109,9 @@ namespace Blish_HUD {
 
         protected override void UnloadContent() {
             base.UnloadContent();
-            
+
+            NexusCornerIconIntegration.Unload();
+
             Logger.Debug("Unloading services.");
             
             // Let all of the game services have a chance to unload
@@ -142,6 +144,8 @@ namespace Blish_HUD {
                 service.DoUpdate(gameTime);
                 GameService.Debug.StopTimeFunc($"Service: {service.GetType().Name}");
             }
+
+            NexusCornerIconIntegration.Update(gameTime);
 
             base.Update(gameTime);
 

@@ -62,12 +62,24 @@
     <DebugSymbols>true</DebugSymbols>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <!-- On non-Windows hosts (e.g. Linux), MonoGame's MGCB task requires .NET Core 3.1 and Windows/Wine DirectX fxc.
+         Default to reusing prebuilt Content/bin/Windows/Content/ assets. Override with -p:SkipContentBuild=false. -->
+    <SkipContentBuild Condition="'$(SkipContentBuild)' == '' And '$(OS)' != 'Windows_NT'">true</SkipContentBuild>
+    <EnableMGCBItems Condition="'$(SkipContentBuild)' == 'true'">false</EnableMGCBItems>
+  </PropertyGroup>
+
   <ItemGroup>
     <!-- Make sure that content files are only included through MonoGame and nothing else -->
     <Compile Remove="Content\**" />
     <EmbeddedResource Remove="Content\**" />
     <None Remove="Content\**" />
-    <MonoGameContentReference Include="Content\Content.mgcb" />
+    <MonoGameContentReference Include="Content\Content.mgcb" Condition="'$(SkipContentBuild)' != 'true'" />
+    <Content Include="Content\bin\Windows\Content\**\*" Condition="'$(SkipContentBuild)' == 'true'">
+      <Link>Content\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Pack>False</Pack>
+    </Content>
   </ItemGroup>
 
   <ItemGroup>
@@ -274,6 +286,12 @@
   <Target Name="CleanRef" AfterTargets="Clean">
     <!-- Clean custom output files -->
     <Delete Files="$(OutDir)/ref.dat" />
+  </Target>
+
+  <Target Name="CheckPrebuiltContent" BeforeTargets="BeforeBuild" Condition="'$(SkipContentBuild)' == 'true'">
+    <Warning
+      Condition="!Exists('$(ProjectDir)Content\bin\Windows\Content\effects\gw2master.xnb')"
+      Text="SkipContentBuild is enabled, but prebuilt MonoGame content (e.g. Content/bin/Windows/Content/effects/gw2master.xnb) is missing. Run './scripts/seed-content.sh' once to populate it from a release zip or existing blish_hud/Content directory." />
   </Target>
 
   <Target Name="AfterBuildContent" AfterTargets="BuildContent">

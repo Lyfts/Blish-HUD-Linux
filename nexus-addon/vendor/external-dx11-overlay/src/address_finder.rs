@@ -25,9 +25,10 @@ use windows::{
     },
 };
 
-/// Finds the address of DirectX 11 `IDXGISwapChain::Present` by creating a temporary
-/// hidden window and swapchain and reading its vtable. Returns 0 on failure.
-pub fn find_addr_present() -> usize {
+/// Finds the addresses of DirectX 11 `IDXGISwapChain::Present` and
+/// `IDXGISwapChain::ResizeBuffers` by creating a temporary hidden window and
+/// swapchain and reading its vtable. Returns `(0, 0)` on failure.
+pub fn find_swapchain_vtable_addrs() -> (usize, usize) {
     let mut p_device: Option<ID3D11Device> = None;
     let mut p_context: Option<ID3D11DeviceContext> = None;
     let mut p_swap_chain: Option<IDXGISwapChain> = None;
@@ -45,7 +46,7 @@ pub fn find_addr_present() -> usize {
 
     let module_handle = unsafe { GetModuleHandleW(None) };
     if module_handle.is_err() {
-        return 0;
+        return (0, 0);
     }
 
     let window_class: WNDCLASSEXW = WNDCLASSEXW {
@@ -61,7 +62,7 @@ pub fn find_addr_present() -> usize {
     let registered_window_class = unsafe { RegisterClassExW(&window_class) };
 
     if registered_window_class == 0 {
-        return 0;
+        return (0, 0);
     }
 
     let hwnd = unsafe {
@@ -83,7 +84,7 @@ pub fn find_addr_present() -> usize {
 
     if hwnd == HWND(0) {
         let _ = unsafe { UnregisterClassW(classname, window_class.hInstance) };
-        return 0;
+        return (0, 0);
     }
 
     let swapchain_desc = DXGI_SWAP_CHAIN_DESC {
@@ -124,15 +125,22 @@ pub fn find_addr_present() -> usize {
     if p_swap_chain.is_none() {
         let _ = unsafe { DestroyWindow(hwnd) };
         let _ = unsafe { UnregisterClassW(classname, window_class.hInstance) };
-        return 0;
+        return (0, 0);
     }
 
     let swapchain = p_swap_chain.unwrap();
-    let present_addr = swapchain.vtable().Present as usize;
+    let vtable = swapchain.vtable();
+    let present_addr = vtable.Present as usize;
+    let resize_buffers_addr = vtable.ResizeBuffers as usize;
 
     unsafe {
         let _ = DestroyWindow(hwnd);
         let _ = UnregisterClassW(classname, window_class.hInstance);
     }
-    present_addr
+    (present_addr, resize_buffers_addr)
+}
+
+/// Finds the address of DirectX 11 `IDXGISwapChain::Present`. Returns 0 on failure.
+pub fn find_addr_present() -> usize {
+    find_swapchain_vtable_addrs().0
 }

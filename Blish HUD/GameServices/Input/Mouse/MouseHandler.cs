@@ -153,6 +153,22 @@ namespace Blish_HUD.Input {
 
             var prevMouseState = this.State;
 
+            if (ExternalDirectxOverlay.PollMousePosition(out int mx, out int my)
+                && (mx != this.PositionRaw.X || my != this.PositionRaw.Y)) {
+                this.PositionRaw = new Point(mx, my);
+                var prevStaticState = this.StaticMouseState;
+                this.StaticMouseState = new MouseState(
+                    mx,
+                    my,
+                    prevStaticState.ScrollWheelValue,
+                    prevStaticState.LeftButton,
+                    prevStaticState.MiddleButton,
+                    prevStaticState.RightButton,
+                    prevStaticState.XButton1,
+                    prevStaticState.XButton2
+                );
+            }
+
             var rawMouseState = this.StaticMouseState;
 
             this.State = new MouseState((int) (rawMouseState.X / GameService.Graphics.UIScaleMultiplier),

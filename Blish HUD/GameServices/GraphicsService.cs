@@ -461,16 +461,50 @@ namespace Blish_HUD {
 
         protected override void Load() { /* NOOP */ }
 
+        private Point              _lastBackbufferSize;
+        private UiSize             _lastUiSize;
+        private ManualUISize       _lastUiScalingMethod;
+        private DpiMethod          _lastDpiScalingMethod;
+        private float              _cachedDpiScale = -1f;
+        private float              _lastDpiScale   = -1f;
+        private readonly Stopwatch _dpiPollTimer   = Stopwatch.StartNew();
+
         private void Rescale() {
             Point backbufferSize = new Point(
                 BlishHud.Instance.ActiveGraphicsDeviceManager.PreferredBackBufferWidth,
                 BlishHud.Instance.ActiveGraphicsDeviceManager.PreferredBackBufferHeight);
 
-            int integerDpi = (int)GetDpiScaleRatio();
+            UiSize       uiSize           = GameService.Gw2Mumble.UI.UISize;
+            ManualUISize uiScalingMethod  = this.UIScalingMethod;
+            DpiMethod    dpiScalingMethod = this.DpiScalingMethod;
+
+            bool backbufferChanged = backbufferSize != _lastBackbufferSize;
+            bool settingsChanged   = uiScalingMethod != _lastUiScalingMethod
+                                  || dpiScalingMethod != _lastDpiScalingMethod;
+
+            if (_cachedDpiScale < 0f || backbufferChanged || settingsChanged || _dpiPollTimer.ElapsedMilliseconds >= 1000) {
+                _cachedDpiScale = GetDpiScaleRatio();
+                _dpiPollTimer.Restart();
+            }
+
+            if (!backbufferChanged
+                && uiSize == _lastUiSize
+                && !settingsChanged
+                && _cachedDpiScale == _lastDpiScale) {
+                return;
+            }
+
+            _lastBackbufferSize   = backbufferSize;
+            _lastUiSize           = uiSize;
+            _lastUiScalingMethod  = uiScalingMethod;
+            _lastDpiScalingMethod = dpiScalingMethod;
+            _lastDpiScale         = _cachedDpiScale;
+
+            int integerDpi = (int)_cachedDpiScale;
             Point scaledMinimumGameResolution = MinimumUnscaledGameResolution * new Point(integerDpi, integerDpi);
 
-            this.UIScaleMultiplier = GetDpiScaleRatio()
-              * GetScaleRatio(GameService.Gw2Mumble.UI.UISize)
+            this.UIScaleMultiplier = _cachedDpiScale
+              * GetScaleRatio(uiSize)
               * scaledMinimumGameResolution.GetAspectRatioScale(backbufferSize);
 
             this.SpriteScreen.Size = backbufferSize.UiToScale();

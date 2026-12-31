@@ -43,12 +43,9 @@ namespace Blish_HUD {
             BlishHud.Instance = this;
 
             this.ActiveGraphicsDeviceManager = new GraphicsDeviceManager(this);
-            this.ActiveGraphicsDeviceManager.PreparingDeviceSettings += delegate(object sender, PreparingDeviceSettingsEventArgs args) {
-                args.GraphicsDeviceInformation.PresentationParameters.MultiSampleCount = 4;
-            };
 
             this.ActiveGraphicsDeviceManager.GraphicsProfile     = GraphicsProfile.HiDef;
-            this.ActiveGraphicsDeviceManager.PreferMultiSampling = true;
+            this.ActiveGraphicsDeviceManager.PreferMultiSampling = false;
 
             this.ActiveContentManager = this.Content;
 
@@ -80,8 +77,6 @@ namespace Blish_HUD {
             }
 
             base.Initialize();
-
-            ExternalDirectxOverlay.StartUdpServer();
 
         }
 

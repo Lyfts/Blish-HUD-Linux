@@ -17,13 +17,16 @@ use windows::{
                 D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC,
                 D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, D3D11_TEXTURE_ADDRESS_CLAMP,
                 D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE,
-                ID3D11BlendState, ID3D11ClassInstance, ID3D11DepthStencilState,
-                ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext, ID3D11DomainShader,
-                ID3D11GeometryShader, ID3D11HullShader, ID3D11InputLayout, ID3D11PixelShader,
-                ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
-                ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+                ID3D11BlendState, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
+                ID3D11DeviceContext, ID3D11DomainShader, ID3D11GeometryShader, ID3D11HullShader,
+                ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState,
+                ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+                ID3D11Texture2D, ID3D11VertexShader,
             },
-            Dxgi::{Common::DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SWAP_CHAIN_DESC, IDXGISwapChain},
+            Dxgi::{
+                Common::{DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM},
+                DXGI_SWAP_CHAIN_DESC, IDXGISwapChain,
+            },
         },
     },
     core::{Error, HRESULT},
@@ -31,8 +34,8 @@ use windows::{
 
 use crate::{
     debug::DEBUG_FEATURES,
-    hooks::present_hook,
-    ui::{MMF_DATA, UPDATE_SCHEDULED, mmf::cleanup_shutdown},
+    hooks::{present_hook, resize_buffers_hook},
+    ui::{ACTIVE_TEXTURE_INDEX, BLISH_ALIVE, MMF_DATA, UPDATE_SCHEDULED, mmf::cleanup_shutdown},
 };
 
 use super::OVERLAY_STATE;
@@ -50,6 +53,7 @@ pub struct OverlayState {
     context: ID3D11DeviceContext,
     overlay_textures: [Option<ID3D11Texture2D>; 2],
     shader_resource_views: [Option<ID3D11ShaderResourceView>; 2],
+    rtv: Option<ID3D11RenderTargetView>,
     rasterizer_state: ID3D11RasterizerState,
     depth_stencil_state: ID3D11DepthStencilState,
     blend_state: ID3D11BlendState,
@@ -76,10 +80,12 @@ impl OverlayState {
         };
         self.width = desc.BufferDesc.Width;
         self.height = desc.BufferDesc.Height;
+        self.rtv = None;
     }
     pub fn shutdown(&mut self) {
         self.overlay_textures = [None, None];
         self.shader_resource_views = [None, None];
+        self.rtv = None;
 
         self.width = 0;
         self.height = 0;
@@ -97,6 +103,35 @@ impl OverlayState {
     }
 }
 
+/// Detour for `IDXGISwapChain::ResizeBuffers`. Releases the cached backbuffer RTV
+/// before forwarding so DXGI holds no outstanding reference during resize.
+pub fn detoured_resize_buffers(
+    swapchain: IDXGISwapChain,
+    buffer_count: u32,
+    width: u32,
+    height: u32,
+    new_format: DXGI_FORMAT,
+    swapchain_flags: u32,
+) -> HRESULT {
+    if let Some(overlay_state) = OVERLAY_STATE.get() {
+        if let Ok(mut lock) = overlay_state.lock() {
+            if let Some(state) = lock.as_mut() {
+                state.rtv = None;
+            }
+        }
+    }
+    unsafe {
+        resize_buffers_hook.call(
+            swapchain,
+            buffer_count,
+            width,
+            height,
+            new_format,
+            swapchain_flags,
+        )
+    }
+}
+
 ///This is our big present hook. Draws shared textures as an overlay.
 pub fn detoured_present(swapchain: IDXGISwapChain, sync_interval: u32, flags: u32) -> HRESULT {
     //Macro to make it less ugly to return early.
@@ -105,34 +140,28 @@ pub fn detoured_present(swapchain: IDXGISwapChain, sync_interval: u32, flags: u3
             return present_hook.call(swapchain, sync_interval, flags)
         };
     }
-    if !DEBUG_FEATURES.rendering_enabled.load(Ordering::Relaxed) {
+    if !DEBUG_FEATURES.rendering_enabled.load(Ordering::Relaxed)
+        || !BLISH_ALIVE.load(Ordering::Acquire)
+    {
         unsafe { return_present!() }
     }
     unsafe {
-        if OVERLAY_STATE.get().is_none() {
-            initialize_overlay_state(&swapchain);
-        }
-
-        //Check if we need to cache stuff over again
-        let mut lock = OVERLAY_STATE.get().unwrap().lock().unwrap();
-        let recreate = if let Some(state) = lock.as_ref() {
-            if state.width == 0 || state.height == 0 {
-                true
-            } else {
-                state.device.GetDeviceRemovedReason().is_err()
-            }
-        } else {
-            true
-        };
+        let overlay_state = OVERLAY_STATE.get_or_init(|| Mutex::new(None));
+        let mut lock = overlay_state.lock().unwrap();
+        let recreate = lock
+            .as_ref()
+            .is_none_or(|state| state.width == 0 || state.height == 0);
         if recreate {
             drop(lock);
             initialize_overlay_state(&swapchain);
-            lock = OVERLAY_STATE.get().unwrap().lock().unwrap();
+            lock = overlay_state.lock().unwrap();
         }
 
-        let mut state = lock.as_mut().unwrap();
+        let state = lock.as_mut().unwrap();
 
-        let (texture_idx, is_blish_alive, addr1, addr2) = {
+        let texture_idx = ACTIVE_TEXTURE_INDEX.load(Ordering::Acquire) as usize;
+
+        if UPDATE_SCHEDULED.swap(false, Ordering::AcqRel) {
             let Some(mmf_lock) = MMF_DATA.get() else {
                 drop(lock);
                 return_present!();
@@ -141,25 +170,18 @@ pub fn detoured_present(swapchain: IDXGISwapChain, sync_interval: u32, flags: u3
                 drop(lock);
                 return_present!();
             };
-            (
-                mmfdata.index as usize,
-                mmfdata.is_blish_alive,
-                mmfdata.addr1,
-                mmfdata.addr2,
-            )
-        };
+            let (addr1, addr2) = (mmfdata.addr1, mmfdata.addr2);
+            drop(mmfdata);
 
-        //Bad data, don't render that frame.
-        if !is_blish_alive || addr1 == 0 || addr2 == 0 {
-            drop(lock);
-            return_present!();
-        }
+            if addr1 == 0 || addr2 == 0 {
+                state.overlay_textures = [None, None];
+                state.shader_resource_views = [None, None];
+                drop(lock);
+                return_present!();
+            }
 
-        //Resize occured
-        if UPDATE_SCHEDULED.load(Ordering::Relaxed) {
-            UPDATE_SCHEDULED.store(false, Ordering::Relaxed);
             state.resize(&swapchain);
-            if update_textures(&mut state, [addr1, addr2]).is_err() {
+            if update_textures(state, [addr1, addr2]).is_err() {
                 state.context.PSSetShaderResources(0, Some(&[None]));
                 drop(lock);
                 cleanup_shutdown();
@@ -178,11 +200,19 @@ pub fn detoured_present(swapchain: IDXGISwapChain, sync_interval: u32, flags: u3
             return_present!();
         };
 
-        // Create a fresh backbuffer RTV only for this draw so we never hold a reference across ResizeBuffers.
-        let Some(rtv) = create_render_target_view(&swapchain, &state.device) else {
-            drop(lock);
-            return_present!();
-        };
+        // Lazily create and cache the backbuffer RTV across frames (released in ResizeBuffers/shutdown).
+        if state.rtv.is_none() {
+            match create_render_target_view(&swapchain, &state.device) {
+                Some(rtv) => state.rtv = Some(rtv),
+                None => {
+                    drop(lock);
+                    initialize_overlay_state(&swapchain);
+                    UPDATE_SCHEDULED.store(true, Ordering::Release);
+                    return_present!();
+                }
+            }
+        }
+        let rtv = state.rtv.as_ref().unwrap();
 
         let ctx = &state.context;
         let saved_state = SavedD3D11State::capture(ctx);
@@ -210,7 +240,6 @@ pub fn detoured_present(swapchain: IDXGISwapChain, sync_interval: u32, flags: u3
         ctx.Draw(3, 0);
 
         saved_state.restore(ctx);
-        drop(rtv);
         drop(lock);
 
         return_present!();
@@ -276,7 +305,7 @@ fn get_device_and_context(
 fn initialize_overlay_state(swapchain: &IDXGISwapChain) {
     let (device, context) =
         get_device_and_context(swapchain).expect("Could not get device and context from swapchain");
-    let state = OverlayState {
+    let mut state = OverlayState {
         width: 0,
         height: 0,
         device: device.clone(),
@@ -289,6 +318,7 @@ fn initialize_overlay_state(swapchain: &IDXGISwapChain) {
         pixel_shader: create_pixel_shader(&device).unwrap(),
         overlay_textures: [None, None],
         shader_resource_views: [None, None],
+        rtv: None,
         viewport: D3D11_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
@@ -299,6 +329,7 @@ fn initialize_overlay_state(swapchain: &IDXGISwapChain) {
         },
         blend_factor: [0.0f32, 0.0f32, 0.0f32, 0.0f32],
     };
+    state.resize(swapchain);
     let overlay_state = OVERLAY_STATE.get_or_init(|| Mutex::new(None));
     if let Ok(mut lock) = overlay_state.lock() {
         *lock = Some(state);
@@ -437,20 +468,10 @@ struct SavedD3D11State {
     rtvs: [Option<ID3D11RenderTargetView>; D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT as usize],
     dsv: Option<ID3D11DepthStencilView>,
     vs: Option<ID3D11VertexShader>,
-    vs_instances: [Option<ID3D11ClassInstance>; 256],
-    vs_instances_count: u32,
     ps: Option<ID3D11PixelShader>,
-    ps_instances: [Option<ID3D11ClassInstance>; 256],
-    ps_instances_count: u32,
     gs: Option<ID3D11GeometryShader>,
-    gs_instances: [Option<ID3D11ClassInstance>; 256],
-    gs_instances_count: u32,
     hs: Option<ID3D11HullShader>,
-    hs_instances: [Option<ID3D11ClassInstance>; 256],
-    hs_instances_count: u32,
     ds: Option<ID3D11DomainShader>,
-    ds_instances: [Option<ID3D11ClassInstance>; 256],
-    ds_instances_count: u32,
     ps_srv: [Option<ID3D11ShaderResourceView>; 1],
     ps_sampler: [Option<ID3D11SamplerState>; 1],
     primitive_topology: D3D_PRIMITIVE_TOPOLOGY,
@@ -493,58 +514,28 @@ impl SavedD3D11State {
         }
 
         let mut vs = None;
-        let mut vs_instances: [Option<ID3D11ClassInstance>; 256] = [const { None }; 256];
-        let mut vs_instances_count = 256u32;
         unsafe {
-            ctx.VSGetShader(
-                &mut vs,
-                Some(vs_instances.as_mut_ptr()),
-                Some(&mut vs_instances_count),
-            );
+            ctx.VSGetShader(&mut vs, None, None);
         }
 
         let mut ps = None;
-        let mut ps_instances: [Option<ID3D11ClassInstance>; 256] = [const { None }; 256];
-        let mut ps_instances_count = 256u32;
         unsafe {
-            ctx.PSGetShader(
-                &mut ps,
-                Some(ps_instances.as_mut_ptr()),
-                Some(&mut ps_instances_count),
-            );
+            ctx.PSGetShader(&mut ps, None, None);
         }
 
         let mut gs = None;
-        let mut gs_instances: [Option<ID3D11ClassInstance>; 256] = [const { None }; 256];
-        let mut gs_instances_count = 256u32;
         unsafe {
-            ctx.GSGetShader(
-                &mut gs,
-                Some(gs_instances.as_mut_ptr()),
-                Some(&mut gs_instances_count),
-            );
+            ctx.GSGetShader(&mut gs, None, None);
         }
 
         let mut hs = None;
-        let mut hs_instances: [Option<ID3D11ClassInstance>; 256] = [const { None }; 256];
-        let mut hs_instances_count = 256u32;
         unsafe {
-            ctx.HSGetShader(
-                &mut hs,
-                Some(hs_instances.as_mut_ptr()),
-                Some(&mut hs_instances_count),
-            );
+            ctx.HSGetShader(&mut hs, None, None);
         }
 
         let mut ds = None;
-        let mut ds_instances: [Option<ID3D11ClassInstance>; 256] = [const { None }; 256];
-        let mut ds_instances_count = 256u32;
         unsafe {
-            ctx.DSGetShader(
-                &mut ds,
-                Some(ds_instances.as_mut_ptr()),
-                Some(&mut ds_instances_count),
-            );
+            ctx.DSGetShader(&mut ds, None, None);
         }
 
         let mut ps_srv: [Option<ID3D11ShaderResourceView>; 1] = [None];
@@ -572,20 +563,10 @@ impl SavedD3D11State {
             rtvs,
             dsv,
             vs,
-            vs_instances,
-            vs_instances_count,
             ps,
-            ps_instances,
-            ps_instances_count,
             gs,
-            gs_instances,
-            gs_instances_count,
             hs,
-            hs_instances,
-            hs_instances_count,
             ds,
-            ds_instances,
-            ds_instances_count,
             ps_srv,
             ps_sampler,
             primitive_topology,
@@ -606,31 +587,11 @@ impl SavedD3D11State {
             );
             ctx.OMSetRenderTargets(Some(&self.rtvs), self.dsv.as_ref());
 
-            let vs_count = (self.vs_instances_count as usize).min(self.vs_instances.len());
-            ctx.VSSetShader(
-                self.vs.as_ref(),
-                (vs_count > 0).then(|| &self.vs_instances[..vs_count]),
-            );
-            let ps_count = (self.ps_instances_count as usize).min(self.ps_instances.len());
-            ctx.PSSetShader(
-                self.ps.as_ref(),
-                (ps_count > 0).then(|| &self.ps_instances[..ps_count]),
-            );
-            let gs_count = (self.gs_instances_count as usize).min(self.gs_instances.len());
-            ctx.GSSetShader(
-                self.gs.as_ref(),
-                (gs_count > 0).then(|| &self.gs_instances[..gs_count]),
-            );
-            let hs_count = (self.hs_instances_count as usize).min(self.hs_instances.len());
-            ctx.HSSetShader(
-                self.hs.as_ref(),
-                (hs_count > 0).then(|| &self.hs_instances[..hs_count]),
-            );
-            let ds_count = (self.ds_instances_count as usize).min(self.ds_instances.len());
-            ctx.DSSetShader(
-                self.ds.as_ref(),
-                (ds_count > 0).then(|| &self.ds_instances[..ds_count]),
-            );
+            ctx.VSSetShader(self.vs.as_ref(), None);
+            ctx.PSSetShader(self.ps.as_ref(), None);
+            ctx.GSSetShader(self.gs.as_ref(), None);
+            ctx.HSSetShader(self.hs.as_ref(), None);
+            ctx.DSSetShader(self.ds.as_ref(), None);
 
             ctx.PSSetShaderResources(0, Some(&self.ps_srv));
             ctx.PSSetSamplers(0, Some(&self.ps_sampler));

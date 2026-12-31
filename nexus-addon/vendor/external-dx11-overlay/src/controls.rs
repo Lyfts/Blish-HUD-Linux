@@ -1,11 +1,9 @@
 use std::{
-    net::UdpSocket,
-    slice::from_raw_parts,
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicU8, Ordering},
-        mpsc::{Sender, channel},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
+    thread::Thread,
     time::{Duration, Instant},
 };
 
@@ -22,9 +20,9 @@ use windows::Win32::{
 };
 
 use crate::{
-    globals::{self, ORIGINAL_WNDPROC},
+    globals::ORIGINAL_WNDPROC,
     keybinds::{KEYBINDS, get_current_keybind},
-    ui::mmf::set_mmf_dimensions,
+    ui::mmf::{set_mmf_dimensions, set_mmf_mouse_pos},
 };
 
 pub fn initialize_controls(hwnd: HWND) {
@@ -67,25 +65,9 @@ fn get_y_lparam(lparam: LPARAM) -> i32 {
     y as i32
 }
 
-#[repr(C, packed)]
-#[derive(Copy, Clone)]
-struct MouseInputPacket {
-    id: u8,
-    x: i32,
-    y: i32,
-}
-
-//Unsafe way to send packets over to a thread.
-//It's 100% safe as long as:
-//- Thread is initialized before the first call
-//- Sender is only used in wnd_proc
-#[derive(Debug)]
-struct StaticSender {
-    sender: *const Sender<MouseInputPacket>,
-}
-unsafe impl Sync for StaticSender {}
-unsafe impl Send for StaticSender {}
-static MOUSE_SENDER: OnceLock<StaticSender> = OnceLock::new();
+static LATEST_MOUSE_POS: AtomicU64 = AtomicU64::new(0);
+static MOUSE_DIRTY: AtomicBool = AtomicBool::new(false);
+static MOUSE_THREAD: OnceLock<Thread> = OnceLock::new();
 
 //Keep track of the numlock state and ALT_UP
 //This is basically just a workaround for focus issues where windows
@@ -100,82 +82,62 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    'local_handling: {
-        match msg {
-            //Mouse
-            WM_MOUSEMOVE => {
-                let x = get_x_lparam(lparam);
-                let y = get_y_lparam(lparam);
-
-                //let is_overlay_pixel = ui::is_overlay_pixel(x as u32, y as u32);
-
-                //Mouse up/down are seemingly handled globally.
-                //So we only need to pass MOUSEMOVE.
-                let id = match msg {
-                    /*WM_LBUTTONDOWN => 0,
-                    WM_LBUTTONUP => 1,*/
-                    WM_MOUSEMOVE => 2,
-                    /*WM_RBUTTONDOWN => 3,
-                    WM_RBUTTONUP => 4,*/
-                    _ => {
-                        break 'local_handling;
-                    }
-                };
-
-                //Send packet to listening thread.
-                let packet = MouseInputPacket { id, x, y };
-                if let Some(s) = MOUSE_SENDER.get() {
-                    let sender = unsafe { &*s.sender };
-                    sender.send(packet).ok();
+    match msg {
+        //Mouse
+        WM_MOUSEMOVE => {
+            let x = get_x_lparam(lparam);
+            let y = get_y_lparam(lparam);
+            let packed = (x as u32 as u64) | ((y as u32 as u64) << 32);
+            LATEST_MOUSE_POS.store(packed, Ordering::Relaxed);
+            if !MOUSE_DIRTY.swap(true, Ordering::Release) {
+                if let Some(thread) = MOUSE_THREAD.get() {
+                    thread.unpark();
                 }
-                /*if is_overlay_pixel && msg == WM_LBUTTONDOWN && msg == WM_RBUTTONDOWN {
-                    return LRESULT(0);
-                }*/
             }
-            WM_SYSKEYUP | WM_SYSKEYDOWN => {
-                if wparam.0 == 0x90 {
+        }
+        WM_SYSKEYUP | WM_SYSKEYDOWN => {
+            if wparam.0 == 0x90 {
+                return LRESULT(0);
+            }
+        }
+        WM_KEYDOWN | WM_KEYUP => {
+            if wparam.0 as u16 == VK_MENU.0 {
+                if let Ok(mut last_alt) = LAST_ALT_UP.lock() {
+                    *last_alt = Some(Instant::now());
+                }
+            }
+            //Numlock fix
+            if wparam.0 == 0x90 {
+                if !synchronize_numlock() {
                     return LRESULT(0);
                 }
             }
-            WM_KEYDOWN | WM_KEYUP => {
-                if wparam.0 as u16 == VK_MENU.0 {
-                    if let Ok(mut last_alt) = LAST_ALT_UP.lock() {
-                        *last_alt = Some(Instant::now());
-                    }
-                }
-                //Numlock fix
-                if wparam.0 == 0x90 {
-                    if !synchronize_numlock() {
+
+            if msg == WM_KEYDOWN {
+                if let Some(map) = KEYBINDS.get() {
+                    let combo = get_current_keybind(wparam.0 as u32);
+                    if let Some(action) = map.get(&combo) {
+                        action();
                         return LRESULT(0);
                     }
                 }
-
-                if msg == WM_KEYDOWN {
-                    if let Some(map) = KEYBINDS.get() {
-                        let combo = get_current_keybind(wparam.0 as u32);
-                        if let Some(action) = map.get(&combo) {
-                            action();
-                            return LRESULT(0);
-                        }
-                    }
-                }
             }
-            WM_SIZE => {
-                let lp = lparam.0 as u32;
-                let width  = (lp & 0xFFFF) as u32;
-                let height = (lp >> 16) as u32;
-                set_mmf_dimensions(width, height); 
-            }
-            WM_DPICHANGED => {
-                let mut rect = RECT::default();
-                if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
-                    let width = (rect.right - rect.left).max(0) as u32;
-                    let height = (rect.bottom - rect.top).max(0) as u32;
-                    set_mmf_dimensions(width, height);
-                }
-            }
-            _ => {}
         }
+        WM_SIZE => {
+            let lp = lparam.0 as u32;
+            let width = (lp & 0xFFFF) as u32;
+            let height = (lp >> 16) as u32;
+            set_mmf_dimensions(width, height);
+        }
+        WM_DPICHANGED => {
+            let mut rect = RECT::default();
+            if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
+                let width = (rect.right - rect.left).max(0) as u32;
+                let height = (rect.bottom - rect.top).max(0) as u32;
+                set_mmf_dimensions(width, height);
+            }
+        }
+        _ => {}
     }
     let orig = ORIGINAL_WNDPROC.load(Ordering::Acquire);
     unsafe {
@@ -209,24 +171,16 @@ fn synchronize_numlock() -> bool {
 
 pub fn start_mouse_input_thread() {
     synchronize_numlock();
-    let (tx, rx) = channel::<MouseInputPacket>();
-
-    MOUSE_SENDER
-        .set(StaticSender {
-            sender: Box::into_raw(Box::new(tx)),
-        })
-        .unwrap();
-
-    std::thread::spawn(move || {
-        let socket = UdpSocket::bind("0.0.0.0:0").expect("Failed to bind socket");
-        for packet in rx {
-            let data = unsafe {
-                from_raw_parts(
-                    &packet as *const MouseInputPacket as *const u8,
-                    size_of::<MouseInputPacket>(),
-                )
-            };
-            socket.send_to(data, globals::UDPADDR).ok();
+    let handle = std::thread::spawn(|| {
+        loop {
+            while !MOUSE_DIRTY.swap(false, Ordering::AcqRel) {
+                std::thread::park();
+            }
+            let packed = LATEST_MOUSE_POS.load(Ordering::Relaxed);
+            let x = (packed & 0xFFFF_FFFF) as u32 as i32;
+            let y = (packed >> 32) as u32 as i32;
+            set_mmf_mouse_pos(x, y);
         }
     });
+    let _ = MOUSE_THREAD.set(handle.thread().clone());
 }

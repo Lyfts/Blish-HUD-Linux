@@ -1,6 +1,4 @@
-﻿using Blish_HUD.Input;
-using Microsoft.Xna.Framework.Graphics;
-using Microsoft.Xna.Framework.Input;
+﻿using Microsoft.Xna.Framework.Graphics;
 using SharpDX;
 using SharpDX.Direct3D11;
 using SharpDX.DXGI;
@@ -10,22 +8,15 @@ using System.Globalization;
 using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Linq.Expressions;
-using System.Net;
-using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
-using Color = Microsoft.Xna.Framework.Color;
-using MouseEventArgs = Blish_HUD.Input.MouseEventArgs;
 using Texture2D = SharpDX.Direct3D11.Texture2D;
 
 namespace Blish_HUD {
     internal static class ExternalDirectxOverlay {
-        private static Thread _udpListenerThread;
-        private static volatile bool _listening;
-        private const int LISTENPORT = 49152;
 
 
         //-------------------------------------------- RENDERING ---------------------------------------------//
@@ -34,7 +25,7 @@ namespace Blish_HUD {
         public static int Width = 0 ;
         public static int Height = 0;
         const string HEADERMAPNAME = "BlishHUD_Header";
-        const int HEADERSIZE = 28;
+        const int HEADERSIZE = 36;
         private static uint _textureIdx = 0;
 
 
@@ -42,8 +33,10 @@ namespace Blish_HUD {
 
         //Double buffer for synchronicity
         private static Texture2D[] _textures2D;
+        private static GraphicsDevice _cachedGraphicsDevice;
         private static SharpDX.Direct3D11.Device _device;
         private static SwapChain _swapChain;
+        private static bool _copyErrorLogged;
         public static IntPtr[] SharedTextureHandles;
 
         //Globals
@@ -63,7 +56,7 @@ namespace Blish_HUD {
 
 
         /*
-            Header : [ width (u32) | height (u32) | index (u32) | sharedtextureptr1 (u64) | sharedtextureptr2 (u64)]
+            Header : [ width (u32) | height (u32) | index (u32) | sharedtextureptr1 (u64) | sharedtextureptr2 (u64) | mouseX (i32) | mouseY (i32) ]
             Body: [ Full Frame ]
          */
 
@@ -98,17 +91,6 @@ namespace Blish_HUD {
 
                 var oldTextures = _textures2D;
 
-                var newRenderTarget = new RenderTarget2D(
-                    device,
-                    width,
-                    height,
-                    false,
-                    SurfaceFormat.Color,
-                    DepthFormat.None,
-                    0,
-                    RenderTargetUsage.DiscardContents
-                );
-
                 var desc = new Texture2DDescription {
                     Width = width,
                     Height = height,
@@ -119,13 +101,17 @@ namespace Blish_HUD {
                     Usage = ResourceUsage.Default,
                     BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget,
                     CpuAccessFlags = CpuAccessFlags.None,
-                    OptionFlags = ResourceOptionFlags.SharedKeyedmutex
+                    OptionFlags = ResourceOptionFlags.Shared
                 };
-                _device = (SharpDX.Direct3D11.Device)typeof(GraphicsDevice).GetField("_d3dDevice", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(device);
 
-                //LogDebugInfo();
+                if (_device == null || _swapChain == null || !ReferenceEquals(_cachedGraphicsDevice, device)) {
+                    _device = (SharpDX.Direct3D11.Device)typeof(GraphicsDevice).GetField("_d3dDevice", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(device);
 
-                _swapChain = (SwapChain)typeof(GraphicsDevice).GetField("_swapChain", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(device);
+                    //LogDebugInfo();
+
+                    _swapChain = (SwapChain)typeof(GraphicsDevice).GetField("_swapChain", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(device);
+                    _cachedGraphicsDevice = device;
+                }
 
                 var newTextures = new Texture2D[] { new Texture2D(_device, desc), new Texture2D(_device, desc) };
                 var newHandles = new IntPtr[newTextures.Length];
@@ -183,32 +169,39 @@ namespace Blish_HUD {
             }
             if (SharedTextureHandles != null) { 
                 try {
-                    var texture = _swapChain.GetBackBuffer<Texture2D>(0);
+                    using var texture = _swapChain.GetBackBuffer<Texture2D>(0);
 
-                    //Because the source texture is multisampled.
-                    //Basically a copy.
-                    _device.ImmediateContext.ResolveSubresource(
-                        texture,
-                        0,
-                        _textures2D[_textureIdx],
-                        0,
-                        Format.R8G8B8A8_UNorm
-                    );
+                    if (texture.Description.SampleDescription.Count <= 1) {
+                        _device.ImmediateContext.CopyResource(texture, _textures2D[_textureIdx]);
+                    } else {
+                        _device.ImmediateContext.ResolveSubresource(
+                            texture,
+                            0,
+                            _textures2D[_textureIdx],
+                            0,
+                            Format.R8G8B8A8_UNorm
+                        );
+                    }
 
                     _device.ImmediateContext.Flush();
                     FlipBufferIdx();
+                    _copyErrorLogged = false;
                 } catch (Exception e) {
-                    Log("debug", $"Failed to copy textures");
+                    if (!_copyErrorLogged) {
+                        _copyErrorLogged = true;
+                        Log("debug", "Failed to copy textures", e);
+                    }
                 }
             }
         }
 
         private static void FlipBufferIdx() {
-            _textureIdx ^= 1;
             HeaderAccesor.Write(8, _textureIdx);
 
             //Notify the dll
             _wakeEvent.Set();
+
+            _textureIdx ^= 1;
         }
         
         private static void initializeMMF() {
@@ -245,62 +238,16 @@ namespace Blish_HUD {
 
         //---------------------------------------------- INPUT -----------------------------------------------//
 
-        public static void StartUdpServer() {
-            _listening = true;
-            _udpListenerThread = new Thread(UdpListenLoop) {
-                IsBackground = true
-            };
-            _udpListenerThread.Start();
-        }
-
-        //TODO: use this
-        public static void StopUdpServer() {
-            _listening = false;
-            _udpListenerThread?.Join();
-        }
-
-        //Message format: [<EventTypeID>(4bytes), x(4bytes), y(4bytes)]
-        //Send mouse events over UDP. Faster than you'd expect.
-        private static void UdpListenLoop() {
-            using (var udpClient = new UdpClient(LISTENPORT)) {
-                var remoteEP = new IPEndPoint(IPAddress.Any, 0);
-                while (_listening) {
-                    try {
-                        byte[] data = udpClient.Receive(ref remoteEP);
-                        if (data.Length >= 9) {
-                            byte eventTypeId = data[0];
-                            int x = BitConverter.ToInt32(data, 1);
-                            int y = BitConverter.ToInt32(data, 5);
-
-                            //Mouse moved
-                            if (eventTypeId == 2) {
-                                MouseState oldState = GameService.Input.Mouse.StaticMouseState;
-                                GameService.Input.Mouse.StaticMouseState = new MouseState(
-                                    x,
-                                    y,
-                                    oldState.ScrollWheelValue,
-                                    oldState.LeftButton,
-                                    oldState.RightButton,
-                                    oldState.MiddleButton,
-                                    oldState.XButton1,
-                                    oldState.XButton2
-                                );
-                                GameService.Input.Mouse.HandleInput(new MouseEventArgs(
-                                    MouseEventType.MouseMoved,
-                                    x,
-                                    y,
-                                    0,
-                                    0,
-                                    Environment.TickCount,
-                                    0
-                                ));
-                            }
-                        }
-                    } catch (SocketException) {
-                        Log("Error", "SocketException occurred while receiving UDP data.");
-                    }
-                }
+        public static bool PollMousePosition(out int x, out int y) {
+            var accessor = HeaderAccesor;
+            if (accessor == null) {
+                x = 0;
+                y = 0;
+                return false;
             }
+            x = accessor.ReadInt32(28);
+            y = accessor.ReadInt32(32);
+            return true;
         }
 
         //--------------------------------------------- WINDOW MANAGEMENT ------------------------------------------//

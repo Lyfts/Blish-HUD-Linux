@@ -1,8 +1,8 @@
-use address_finder::find_addr_present;
+use address_finder::find_swapchain_vtable_addrs;
 use chrono::{Local, NaiveDateTime};
 use controls::{initialize_controls, restore_wnd_proc, start_mouse_input_thread};
 use fern::Dispatch;
-use hooks::present_hook;
+use hooks::{present_hook, resize_buffers_hook};
 use keybinds::init_keybinds;
 use std::{
     fs::{OpenOptions, create_dir_all, read_dir, remove_file},
@@ -80,10 +80,14 @@ pub fn attach(handle: HINSTANCE) {
             return;
         };
 
-        let present_addr = find_addr_present();
+        let (present_addr, resize_buffers_addr) = find_swapchain_vtable_addrs();
 
-        if present_addr == 0 {
-            log::error!("Could not find the address of DirectX11 Present.");
+        if present_addr == 0 || resize_buffers_addr == 0 {
+            log::error!(
+                "Could not find the address of DirectX11 SwapChain methods (Present: {}, ResizeBuffers: {}).",
+                present_addr,
+                resize_buffers_addr
+            );
             exit_attach_thread(handle);
             return;
         }
@@ -101,6 +105,14 @@ pub fn attach(handle: HINSTANCE) {
                 .unwrap()
                 .enable()
                 .unwrap();
+            resize_buffers_hook
+                .initialize(
+                    mem::transmute(resize_buffers_addr as *const ()),
+                    ui::get_detoured_resize_buffers(),
+                )
+                .unwrap()
+                .enable()
+                .unwrap();
         }
 
         //MUST BE CALLED IN THIS ORDER
@@ -114,6 +126,9 @@ pub fn detatch() {
     unsafe {
         if present_hook.is_enabled() {
             present_hook.disable().ok();
+        }
+        if resize_buffers_hook.is_enabled() {
+            resize_buffers_hook.disable().ok();
         }
 
         if let Some(hwnd) = get_mainwindow_hwnd() {

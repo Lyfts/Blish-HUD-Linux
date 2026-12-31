@@ -1,4 +1,29 @@
-﻿# Blish HUD
+# Blish HUD (Linux / Nexus Fork)
+
+This is a Linux-focused fork of [Blish HUD](https://github.com/blish-hud/Blish-HUD) bundled with an integrated [Raidcore Nexus](https://raidcore.gg/Nexus) addon (`blish_hud_nexus.dll`). It renders Blish HUD directly inside Guild Wars 2 via a DirectX 11 shared-texture overlay and automatically launches `Blish HUD.exe` inside the same Wine/Proton prefix as the game (making it easy to use on Linux desktops and Steam Deck).
+
+## How to Use
+
+1. Install [Raidcore Nexus](https://raidcore.gg/Nexus) in your Guild Wars 2 directory if you haven't already.
+2. Download the latest `Blish-HUD-Nexus-*.zip` from the [Releases](https://github.com/Lyfts/Blish-HUD-Linux/releases) page.
+3. Extract the contents of the zip directly into your `<Guild Wars 2>/addons/` folder so the layout looks like this:
+   ```text
+   <Guild Wars 2>/
+   └── addons/
+       ├── blish_hud_nexus.dll
+       └── blish_hud/
+           ├── Blish HUD.exe
+           ├── ref.dat
+           └── Content/
+   ```
+4. Start Guild Wars 2. Enable **Blish HUD (External DX11 Overlay)** in Nexus if needed — Blish HUD will launch automatically on startup.
+5. To manually **Launch**, **Stop**, **Restart**, or toggle **Launch on startup**, open **Nexus Settings → Addons → Blish HUD (External DX11 Overlay)**.
+
+For details on building or packaging the Nexus addon, see [`nexus-addon/README.md`](nexus-addon/README.md).
+
+---
+
+# Upstream Blish HUD
 [![Discord](https://img.shields.io/discord/531175899588984842.svg?logo=discord&logoColor=%237289DA)](https://discord.gg/FYKN3qh)
 
 **Visit our site:** https://blishhud.com

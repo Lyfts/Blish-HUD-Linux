@@ -13,6 +13,14 @@ on:
         required: true
         default: "1"
         type: string
+      create_release:
+        description: "Create a GitHub Release with the packaged zip"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -110,3 +118,33 @@ jobs:
           name: ${{ steps.version.outputs.package_name }}
           path: dist/${{ steps.version.outputs.package_name }}.zip
           if-no-files-found: error
+      - name: Create GitHub Release
+        if: ${{ inputs.create_release != false }}
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: v${{ steps.version.outputs.informational_version }}
+          RELEASE_TITLE: Blish HUD ${{ steps.version.outputs.informational_version }}
+          ZIP_PATH: dist/${{ steps.version.outputs.package_name }}.zip
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
+          $zipName = Split-Path -Leaf $env:ZIP_PATH
+          $notes = "Linux / Nexus fork release of Blish HUD (**$($env:TAG_NAME)**).`n`n### Installation`nExtract ``$zipName`` directly into your ``<Guild Wars 2>/addons/`` folder and enable **Blish HUD (External DX11 Overlay)** in Raidcore Nexus."
+
+          $ErrorActionPreference = "Continue"
+          gh release view $env:TAG_NAME 2>$null | Out-Null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+
+          if ($releaseExists) {
+            gh release upload $env:TAG_NAME $env:ZIP_PATH --clobber
+          } else {
+            gh release create $env:TAG_NAME $env:ZIP_PATH `
+              --target "${{ github.sha }}" `
+              --title $env:RELEASE_TITLE `
+              --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to create or update GitHub Release $($env:TAG_NAME)"
+          }

@@ -1,6 +1,11 @@
 # Blish HUD (Linux / Nexus Fork) Changelog
 
-## Unreleased
+## v1.3.2-linux.6
+
+### Changed
+- Replaced in-game changelog rendering in Settings → About with a **View Changelog** button linking to `CHANGELOG.md` on GitHub.
+
+## v1.3.2-linux.5
 
 ### Added
 - In-app auto-updater targeting `Lyfts/Blish-HUD-Linux` GitHub Releases with SHA-256 verification and Nexus package extraction.

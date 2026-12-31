@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
@@ -401,7 +401,8 @@ namespace Blish_HUD {
                 int offset = /* Offset +1 if Chinese client */ (GameIntegration.ClientType.ClientType == Gw2ClientContext.ClientType.Chinese ? 1 : 0)
                            + /* Offset +1 if running TacO   */ (GameIntegration.TacO.TacOIsRunning ? 1 : 0)
                            + /* Offset +1 if SOTO released  */ (_sotoIsLive ? 1 : 0)
-                           + /* Offset +1 if HoM icon live  */ (_hallOfMonumentsIconIsLive ? 1 : 0);
+                           + /* Offset +1 if HoM icon live  */ (_hallOfMonumentsIconIsLive ? 1 : 0)
+                           + /* Offset for Nexus icons      */ NexusCornerIconIntegration.IconCount;
 
                 CornerIcon.LeftOffset = offset * 35; // 31 / 0.897 = 34.56 🙃
             }

@@ -1,4 +1,3 @@
-using Blish_HUD.Controls;
 using Microsoft.Xna.Framework;
 using System;
 using System.IO;
@@ -7,17 +6,17 @@ using System.IO.MemoryMappedFiles;
 namespace Blish_HUD {
 
     /// <summary>
-    /// Reads Raidcore Nexus's shared memory (DL_NEXUS_LINK_&lt;pid&gt;) to dynamically offset
-    /// Blish HUD's corner icons so they do not overlap with Nexus's Quick Access bar.
+    /// Reads Raidcore Nexus's shared memory (DL_NEXUS_LINK_&lt;pid&gt;) to report how many
+    /// horizontal Quick Access icon slots Nexus occupies so Blish HUD can offset its corner icons.
     /// Based on Freesnow's NexusShim module (https://github.com/dlamkins/NexusShim).
     /// </summary>
     internal static class NexusCornerIconIntegration {
 
         private static readonly Logger Logger = Logger.GetLogger(typeof(NexusCornerIconIntegration));
 
-        private const string NEXUS_MM_NAME   = "DL_NEXUS_LINK_{0}";
-        private const double UPDATE_INTERVAL = 750;
-        private const double RETRY_INTERVAL  = 5000;
+        private const string NEXUS_MM_NAME    = "DL_NEXUS_LINK_{0}";
+        private const double UPDATE_INTERVAL  = 750;
+        private const double RETRY_INTERVAL   = 5000;
         private const uint   ICON_MODE_EXTEND = 0;
 
         private static MemoryMappedFile         _file;
@@ -27,12 +26,13 @@ namespace Blish_HUD {
         private static bool                     _active;
         private static double                   _lastUpdate = double.NegativeInfinity;
 
+        internal static int IconCount { get; private set; }
+
         internal static void Update(GameTime gameTime) {
             var gw2Process = GameService.GameIntegration.Gw2Instance.Gw2Process;
             if (gw2Process == null) {
                 if (_active) {
                     Close();
-                    CornerIcon.LeftOffset = 0;
                 }
                 return;
             }
@@ -44,12 +44,12 @@ namespace Blish_HUD {
             double now = gameTime.TotalGameTime.TotalMilliseconds;
 
             if (_active && now - _lastUpdate >= UPDATE_INTERVAL) {
-                PollAndApplyOffset();
+                PollIconCount();
                 _lastUpdate = now;
             } else if (!_active && now - _lastUpdate >= RETRY_INTERVAL) {
                 TryOpen(gw2Process.Id);
                 if (_active) {
-                    PollAndApplyOffset();
+                    PollIconCount();
                 }
                 _lastUpdate = now;
             }
@@ -73,7 +73,7 @@ namespace Blish_HUD {
             }
         }
 
-        private static void PollAndApplyOffset() {
+        private static void PollIconCount() {
             if (!_active || _accessor == null) {
                 return;
             }
@@ -83,21 +83,19 @@ namespace Blish_HUD {
                 uint mode             = _accessor.ReadUInt32(44);
                 bool isVerticalLayout = _accessor.ReadBoolean(48);
 
-                uint iconCount = mode == ICON_MODE_EXTEND
-                    ? (isVerticalLayout ? 1u : amountIcons)
-                    : 0u;
-
-                CornerIcon.LeftOffset = (int)(33 * (iconCount + 2));
+                IconCount = mode == ICON_MODE_EXTEND
+                    ? (isVerticalLayout ? 1 : (int)amountIcons)
+                    : 0;
             } catch (Exception ex) {
                 Logger.Warn(ex, "Failed to read Nexus shared memory ({0}).", _nexusLinkName);
                 Close();
-                CornerIcon.LeftOffset = 0;
             }
         }
 
         private static void Close() {
             _active       = false;
             _connectedPid = 0;
+            IconCount     = 0;
 
             _accessor?.Dispose();
             _accessor = null;

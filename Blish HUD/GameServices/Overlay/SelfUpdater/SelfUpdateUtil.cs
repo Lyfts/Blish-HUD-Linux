@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -13,12 +13,19 @@ namespace Blish_HUD.Overlay.SelfUpdater {
 
         private static readonly Logger Logger = Logger.GetLogger(typeof(SelfUpdateUtil));
 
-        private const string FILE_UNPACKZIP = "unpack.zip";
-        private const string FILE_EXE       = "Blish HUD.exe";
-        private const string FILE_EXEBACKUP = FILE_EXE + "__bak";
+        private const string FILE_UNPACKZIP     = "unpack.zip";
+        private const string FILE_EXE           = "Blish HUD.exe";
+        private const string FILE_EXEBACKUP     = FILE_EXE + "__bak";
+        private const string NEXUS_BLISH_DIR    = "blish_hud";
+        private const string NEXUS_BLISH_PREFIX = NEXUS_BLISH_DIR + "/";
+        private const string FILE_NEXUS_DLL     = "blish_hud_nexus.dll";
+        private const string FILE_NEXUS_DLL_OLD = FILE_NEXUS_DLL + ".old";
 
         private const int RESTART_DELAY       = 3;
         private const int SINGLEPROCESS_DELAY = 10;
+
+        internal static bool NexusDllUpdated      { get; private set; }
+        internal static bool NexusDllUpdateFailed { get; private set; }
 
         // Files no longer used by Blish HUD which can be removed.
         private static readonly string[] _obsoleteFiles = new[] {
@@ -52,6 +59,112 @@ namespace Blish_HUD.Overlay.SelfUpdater {
             return (true, true);
         }
 
+        private static string NormalizeEntryPath(string fullName) => fullName.Replace('\\', '/').TrimStart('/');
+
+        private static bool HasBlishSubdirLayout(ZipArchive archive) =>
+            archive.Entries.Any(entry => NormalizeEntryPath(entry.FullName).StartsWith(NEXUS_BLISH_PREFIX, StringComparison.OrdinalIgnoreCase));
+
+        private static string GetAppRelativePath(ZipArchiveEntry entry, bool hasBlishPrefix) {
+            if (string.IsNullOrWhiteSpace(entry.Name)) {
+                return null;
+            }
+
+            string normalized = NormalizeEntryPath(entry.FullName);
+
+            if (hasBlishPrefix) {
+                if (!normalized.StartsWith(NEXUS_BLISH_PREFIX, StringComparison.OrdinalIgnoreCase)) {
+                    return null;
+                }
+
+                normalized = normalized.Substring(NEXUS_BLISH_PREFIX.Length);
+            }
+
+            return string.IsNullOrWhiteSpace(normalized) ? null : normalized;
+        }
+
+        private static string ResolveSafePath(string rootDir, string relativePath) {
+            string fullRoot = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string fullPath = Path.GetFullPath(Path.Combine(rootDir, relativePath));
+            if (!fullPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase)) {
+                throw new IOException($"Archive entry '{relativePath}' resolves outside '{rootDir}'.");
+            }
+
+            return fullPath;
+        }
+
+        private static void CleanupOldNexusDlls(string applicationDir) {
+            string trimmedAppDir = applicationDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (!string.Equals(Path.GetFileName(trimmedAppDir), NEXUS_BLISH_DIR, StringComparison.OrdinalIgnoreCase)) {
+                return;
+            }
+
+            string parentDir = Directory.GetParent(trimmedAppDir)?.FullName;
+            if (string.IsNullOrEmpty(parentDir) || !Directory.Exists(parentDir)) {
+                return;
+            }
+
+            foreach (string oldDll in Directory.EnumerateFiles(parentDir, FILE_NEXUS_DLL_OLD + "*")) {
+                try {
+                    File.SetAttributes(oldDll, FileAttributes.Normal);
+                    File.Delete(oldDll);
+                } catch (Exception) {
+                    // May still be loaded by the running GW2 process; retry on next launch.
+                }
+            }
+        }
+
+        private static string ComputeSha256(Stream stream) {
+            using var sha256 = System.Security.Cryptography.SHA256.Create();
+            return BitConverter.ToString(sha256.ComputeHash(stream)).Replace("-", string.Empty);
+        }
+
+        private static bool IsSameFileHash(string existingPath, ZipArchiveEntry entry) {
+            using var existingStream = File.OpenRead(existingPath);
+            using var entryStream    = entry.Open();
+            return string.Equals(ComputeSha256(existingStream), ComputeSha256(entryStream), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void TryUpdateNexusAddonDll(ZipArchiveEntry dllEntry, string applicationDir) {
+            string trimmedAppDir = applicationDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (!string.Equals(Path.GetFileName(trimmedAppDir), NEXUS_BLISH_DIR, StringComparison.OrdinalIgnoreCase)) {
+                return;
+            }
+
+            string parentDir = Directory.GetParent(trimmedAppDir)?.FullName;
+            if (string.IsNullOrEmpty(parentDir)) {
+                return;
+            }
+
+            string dllPath = Path.Combine(parentDir, FILE_NEXUS_DLL);
+
+            try {
+                if (File.Exists(dllPath) && IsSameFileHash(dllPath, dllEntry)) {
+                    return;
+                }
+
+                if (File.Exists(dllPath)) {
+                    string backupPath = Path.Combine(parentDir, FILE_NEXUS_DLL_OLD);
+                    if (File.Exists(backupPath)) {
+                        try {
+                            File.SetAttributes(backupPath, FileAttributes.Normal);
+                            File.Delete(backupPath);
+                        } catch (Exception) {
+                            backupPath = Path.Combine(parentDir, $"{FILE_NEXUS_DLL_OLD}.{DateTime.UtcNow.Ticks}");
+                        }
+                    }
+
+                    File.Move(dllPath, backupPath);
+                }
+
+                WithRetry(() => dllEntry.ExtractToFile(dllPath, true));
+                NexusDllUpdated = true;
+                Logger.Info("Updated {dll} (takes effect on next Guild Wars 2 restart).", FILE_NEXUS_DLL);
+            } catch (Exception ex) {
+                NexusDllUpdateFailed = true;
+                Logger.Warn(ex, "Could not update {dll}; restart Guild Wars 2 and update it manually if needed.", FILE_NEXUS_DLL);
+            }
+        }
+
         private static void HandleUpdate(string unpackPath) {
             string applicationDir = Path.GetDirectoryName(Application.ExecutablePath);
 
@@ -60,30 +173,49 @@ namespace Blish_HUD.Overlay.SelfUpdater {
                 DeleteFile(Path.Combine(applicationDir, fileName));
             }
 
+            CleanupOldNexusDlls(applicationDir);
+
             using (var unpackStream = File.OpenRead(unpackPath))
             using (var unpacker = new ZipArchive(unpackStream)) {
-                var rootDirs = unpacker.Entries
-                    .Select(entry => entry.FullName.Split(new char[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
+                bool hasBlishPrefix = HasBlishSubdirLayout(unpacker);
+
+                var mappedFiles = unpacker.Entries
+                    .Select(entry => (Entry: entry, RelativePath: GetAppRelativePath(entry, hasBlishPrefix)))
+                    .Where(item => item.RelativePath != null
+                                && !string.Equals(item.RelativePath, FILE_EXE, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                var rootDirs = mappedFiles
+                    .Select(item => item.RelativePath.Split(new char[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
                     .Where(parts => parts.Length > 1)
                     .Select(parts => parts[0])
-                    .Distinct()
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
-                var allFiles  = unpacker.Entries.Where(entry => !string.IsNullOrWhiteSpace(entry.Name) && !string.Equals(entry.Name, FILE_EXE)).ToList();
-                var rootFiles = allFiles.Where(entry => !entry.FullName.Contains("/"));
+
+                var rootFiles = mappedFiles.Where(item => !item.RelativePath.Contains("/"));
 
                 foreach (string dirName in rootDirs) {
-                    DeleteDirectory(Path.Combine(applicationDir, dirName));
+                    DeleteDirectory(ResolveSafePath(applicationDir, dirName));
                 }
 
-                foreach (var file in rootFiles) {
-                    DeleteFile(Path.Combine(applicationDir, file.FullName));
+                foreach (var item in rootFiles) {
+                    DeleteFile(ResolveSafePath(applicationDir, item.RelativePath));
                 }
 
-                foreach (var file in allFiles) {
-                    string filePath = Path.Combine(applicationDir, file.FullName);
+                foreach (var item in mappedFiles) {
+                    string filePath = ResolveSafePath(applicationDir, item.RelativePath);
 
                     Directory.CreateDirectory(Path.GetDirectoryName(filePath));
-                    WithRetry(() => file.ExtractToFile(filePath, true));
+                    WithRetry(() => item.Entry.ExtractToFile(filePath, true));
+                }
+
+                if (hasBlishPrefix) {
+                    var nexusDllEntry = unpacker.Entries.FirstOrDefault(entry =>
+                        string.Equals(NormalizeEntryPath(entry.FullName), FILE_NEXUS_DLL, StringComparison.OrdinalIgnoreCase));
+
+                    if (nexusDllEntry != null) {
+                        TryUpdateNexusAddonDll(nexusDllEntry, applicationDir);
+                    }
                 }
             }
 
@@ -173,13 +305,19 @@ namespace Blish_HUD.Overlay.SelfUpdater {
         }
 
         public static async Task BeginUpdate(CoreVersionManifest coreVersionManifest, IProgress<string> progress = null) {
+            if (string.IsNullOrWhiteSpace(coreVersionManifest.Checksum)) {
+                throw new Exception("Update failed!\nNo SHA-256 checksum was provided for this release.\nNo changes were made.");
+            }
+
             // Download the archive
             Logger.Info($"Downloading version v{coreVersionManifest.Version} from {coreVersionManifest.Url}...");
             progress?.Report(string.Format(coreVersionManifest.IsPrerelease 
                                                ? Strings.GameServices.OverlayService.SelfUpdate_Progress_DownloadingPrereleaseArchive
                                                : Strings.GameServices.OverlayService.SelfUpdate_Progress_DownloadingReleaseArchive,
                                            coreVersionManifest.Version));
-            string unpackDestination = await coreVersionManifest.Url.DownloadFileAsync(Path.GetDirectoryName(Application.ExecutablePath), FILE_UNPACKZIP);
+            string unpackDestination = await coreVersionManifest.Url
+                                                                .WithHeader("User-Agent", $"Blish-HUD-Linux/{Program.OverlayVersion}")
+                                                                .DownloadFileAsync(Path.GetDirectoryName(Application.ExecutablePath), FILE_UNPACKZIP);
             Logger.Info($"Finished downloading {unpackDestination}.");
 
             // Verify the checksum
@@ -206,16 +344,28 @@ namespace Blish_HUD.Overlay.SelfUpdater {
                 string currentPath = Path.GetDirectoryName(Application.ExecutablePath);
                 string currentName = Path.GetFileName(Application.ExecutablePath);
 
-                string exeBackupPath = Path.Combine(currentPath, FILE_EXEBACKUP);
+                unpackFile.Position = 0;
 
-                if (File.Exists(exeBackupPath)) {
-                    File.Delete(exeBackupPath);
+                using (var unpacker = new ZipArchive(unpackFile, ZipArchiveMode.Read, leaveOpen: true)) {
+                    bool hasBlishPrefix = HasBlishSubdirLayout(unpacker);
+                    var exeEntry = unpacker.Entries.FirstOrDefault(entry =>
+                        string.Equals(GetAppRelativePath(entry, hasBlishPrefix), FILE_EXE, StringComparison.OrdinalIgnoreCase));
+
+                    if (exeEntry == null) {
+                        unpackFile.Close();
+                        File.Delete(unpackDestination);
+                        throw new Exception("Update failed!\nRelease archive did not contain Blish HUD.exe.\nNo changes were made.");
+                    }
+
+                    string exeBackupPath = Path.Combine(currentPath, FILE_EXEBACKUP);
+
+                    if (File.Exists(exeBackupPath)) {
+                        File.Delete(exeBackupPath);
+                    }
+
+                    File.Move(Path.Combine(currentPath, currentName), exeBackupPath);
+                    exeEntry.ExtractToFile(Path.Combine(currentPath, currentName), true);
                 }
-
-                File.Move(Path.Combine(currentPath, currentName), exeBackupPath);
-
-                var unpacker = new ZipArchive(unpackFile);
-                unpacker.Entries.First(entry => entry.Name == FILE_EXE).ExtractToFile(Path.Combine(currentPath, currentName));
 
                 unpackFile.Close();
 

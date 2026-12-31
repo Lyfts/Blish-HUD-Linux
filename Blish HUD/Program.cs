@@ -1,4 +1,4 @@
-﻿using Blish_HUD.DebugHelper.Services;
+using Blish_HUD.DebugHelper.Services;
 using EntryPoint;
 using System;
 using System.IO;
@@ -102,8 +102,7 @@ namespace Blish_HUD {
                     }
 
                     if (RestartOnExit 
-                     && !(ApplicationSettings.Instance.StartGw2 > 0 
-                      || ApplicationSettings.Instance.ProcessId > 0)) {
+                     && !(ApplicationSettings.Instance.StartGw2 > 0)) {
                         Application.Restart();
                     }
                 }

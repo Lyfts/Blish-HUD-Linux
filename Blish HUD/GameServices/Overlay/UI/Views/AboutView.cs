@@ -1,6 +1,8 @@
-﻿using Blish_HUD.Graphics.UI;
+using Blish_HUD.Graphics.UI;
 using System;
 using System.Diagnostics;
+using System.IO;
+using System.Text;
 using Blish_HUD.Content;
 using Blish_HUD.Controls;
 using Blish_HUD.Overlay.UI.Presenters;
@@ -186,7 +188,7 @@ namespace Blish_HUD.Overlay.UI.Views {
                 };
             }
 
-            _ = new Image(GameService.Content.GetTexture("views/about/section-splitter")) {
+            var updateSectionSplitter = new Image(GameService.Content.GetTexture("views/about/section-splitter")) {
                 Parent = aboutPanel,
                 Width = aboutPanel.Width - 64,
                 Left = 8,
@@ -194,6 +196,50 @@ namespace Blish_HUD.Overlay.UI.Views {
                 Top = fadeBottom + 90,
                 Opacity = 0.25f
             };
+
+            #endregion
+
+            #region "Fork Changelog"
+
+            int nextSectionTop = updateSectionSplitter.Bottom + 16;
+            string changelogText = LoadForkChangelog();
+
+            if (!string.IsNullOrWhiteSpace(changelogText)) {
+                var changelogHeading = new Label() {
+                    Font                = GameService.Content.DefaultFont16,
+                    Text                = "Linux / Nexus Fork Changelog",
+                    TextColor           = ContentService.Colors.Chardonnay,
+                    Top                 = nextSectionTop,
+                    Width               = aboutPanel.Width - 32,
+                    Left                = 8,
+                    AutoSizeHeight      = true,
+                    StrokeText          = true,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Parent              = aboutPanel
+                };
+
+                var changelogPanel = new FlowPanel() {
+                    FlowDirection    = ControlFlowDirection.SingleTopToBottom,
+                    HeightSizingMode = SizingMode.AutoSize,
+                    Width            = aboutPanel.Width - 64,
+                    Left             = 24,
+                    Top              = changelogHeading.Bottom + 8,
+                    Parent           = aboutPanel
+                };
+
+                PopulateChangelogPanel(changelogPanel, changelogText);
+
+                var changelogSplitter = new Image(GameService.Content.GetTexture("views/about/section-splitter")) {
+                    Parent  = aboutPanel,
+                    Width   = aboutPanel.Width - 64,
+                    Left    = 8,
+                    Height  = 16,
+                    Top     = changelogPanel.Bottom + 16,
+                    Opacity = 0.25f
+                };
+
+                nextSectionTop = changelogSplitter.Bottom + 16;
+            }
 
             #endregion
 
@@ -208,7 +254,7 @@ namespace Blish_HUD.Overlay.UI.Views {
                 Parent              = aboutPanel
             };
 
-            gw2CopyrightStatement.Bottom = aboutPanel.Height - 48;
+            gw2CopyrightStatement.Top = Math.Max(aboutPanel.Height - 48 - gw2CopyrightStatement.Height, nextSectionTop);
 
             #region "Software Licenses"
 
@@ -273,6 +319,67 @@ namespace Blish_HUD.Overlay.UI.Views {
                                                                                                                () => GameService.ArcDps.Running
                                                                                                                          ? Strings.GameServices.OverlayService.ConnectionStatus_ArcDPSBridge_Connected
                                                                                                                          : Strings.GameServices.OverlayService.ConnectionStatus_ArcDPSBridge_Disconnected)));
+        }
+
+        private static string LoadForkChangelog() {
+            try {
+                string changelogPath = Path.Combine(Path.GetDirectoryName(System.Windows.Forms.Application.ExecutablePath), "CHANGELOG.md");
+                if (File.Exists(changelogPath)) {
+                    return File.ReadAllText(changelogPath);
+                }
+            } catch (Exception) {
+                // Fall back to latest release changelog below.
+            }
+
+            return GameService.Overlay.OverlayUpdateHandler.LatestRelease.Changelog;
+        }
+
+        private static void PopulateChangelogPanel(FlowPanel panel, string markdown) {
+            var bodyBuffer = new StringBuilder();
+
+            void FlushBody() {
+                string text = bodyBuffer.ToString().Trim();
+                bodyBuffer.Clear();
+                if (string.IsNullOrEmpty(text)) {
+                    return;
+                }
+
+                _ = new Label() {
+                    AutoSizeHeight = true,
+                    Width          = panel.Width - 16,
+                    WrapText       = true,
+                    Text           = text,
+                    Font           = GameService.Content.DefaultFont14,
+                    Parent         = panel
+                };
+            }
+
+            foreach (string rawLine in markdown.Replace("\r\n", "\n").Split('\n')) {
+                string line = rawLine.TrimEnd();
+                if (line.StartsWith("# ")) {
+                    // Skip top-level document title; AboutView already displays the section heading.
+                    continue;
+                }
+
+                if (line.StartsWith("##")) {
+                    FlushBody();
+                    bool isVersionHeading = !line.StartsWith("###");
+                    _ = new Label() {
+                        AutoSizeHeight = true,
+                        Width          = panel.Width - 16,
+                        WrapText       = true,
+                        Text           = (panel.Children.Count > 0 ? "\n" : string.Empty) + line.TrimStart('#', ' '),
+                        TextColor      = isVersionHeading ? ContentService.Colors.Chardonnay : Color.White,
+                        Font           = isVersionHeading ? GameService.Content.DefaultFont16 : GameService.Content.DefaultFont14,
+                        StrokeText     = isVersionHeading,
+                        Parent         = panel
+                    };
+                } else {
+                    bodyBuffer.AppendLine(line);
+                }
+            }
+
+            FlushBody();
         }
     }
 }

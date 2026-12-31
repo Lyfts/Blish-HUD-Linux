@@ -1,4 +1,4 @@
-﻿using Microsoft.Xna.Framework.Graphics;
+using Microsoft.Xna.Framework.Graphics;
 using SharpDX;
 using SharpDX.Direct3D11;
 using SharpDX.DXGI;
@@ -40,7 +40,7 @@ namespace Blish_HUD {
         public static IntPtr[] SharedTextureHandles;
 
         //Globals
-        public static bool AutoUpdatesEnabled = false;
+        public static bool AutoUpdatesEnabled = true;
 
         //Mutex the rust side can use to check if Blish is still running.
         private static Mutex _isAliveMtx = new Mutex(true, "Global\\blish_isalive_mutex");

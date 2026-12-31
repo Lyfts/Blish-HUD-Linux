@@ -113,6 +113,8 @@ namespace Blish_HUD {
             foreach (var service in GameService.All) {
                 service.DoUnload();
             }
+
+            ExternalDirectxOverlay.Shutdown();
         }
 
         protected override void Update(GameTime gameTime) {

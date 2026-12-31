@@ -154,16 +154,16 @@ namespace Blish_HUD {
             if (HeaderAccesor == null) {
                 initializeMMF();
             }
-            if (_resizeEvent.WaitOne(0)) {
+            if (_resizeEvent.WaitOne(0) || SharedTextureHandles == null) {
                 uint w = 0;
                 uint h = 0;
                 HeaderAccesor.Read(0, out w);
                 HeaderAccesor.Read(4, out h);
-                Width = (int)w;
-                Height = (int)h;
-                if (w == 0 && h == 0) {
+                if (w == 0 || h == 0) {
                     return;
                 }
+                Width = (int)w;
+                Height = (int)h;
                 ResizeTextures(device, (int)w, (int)h);
                 _resizeEvent.Reset();
             }
@@ -233,6 +233,46 @@ namespace Blish_HUD {
                     _device.ImmediateContext.ClearRenderTargetView(rtv, clearColor);
                 }
             }
+            _device?.ImmediateContext?.Flush();
+        }
+
+        public static void Shutdown() {
+            try {
+                ClearTextures();
+            } catch (Exception) {
+                // Device may already be lost or disposed during shutdown.
+            }
+
+            var accessor = HeaderAccesor;
+            HeaderAccesor = null;
+            if (accessor != null) {
+                try {
+                    // Clear shared texture handles so the Nexus overlay drops the stale frame immediately
+                    // while keeping width/height intact if a fast restart reuses this mapping.
+                    accessor.Write(12, 0L);
+                    accessor.Write(20, 0L);
+                    _wakeEvent?.Set();
+                } catch (Exception) {
+                }
+                accessor.Dispose();
+            }
+
+            var mmf = HeaderMMF;
+            HeaderMMF = null;
+            mmf?.Dispose();
+
+            var textures = _textures2D;
+            _textures2D = null;
+            SharedTextureHandles = null;
+            if (textures != null) {
+                foreach (var t in textures) {
+                    t?.Dispose();
+                }
+            }
+
+            var mtx = _isAliveMtx;
+            _isAliveMtx = null;
+            mtx?.Dispose();
         }
 
 
